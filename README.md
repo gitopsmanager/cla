@@ -18,19 +18,20 @@ you to sign the agreement. It takes a minute.
    products. Signing places no duty on us to accept, keep or support a
    contribution.
 2. Post this sentence as a new comment on your pull request, exactly as
-   written, from the GitHub account that made the commits. Post it as it is:
-   a comment edited afterwards doesn't count.
+   written, from the GitHub account that made the commits. Post it as it is,
+   with nothing added: a comment edited afterwards doesn't count.
 
-   > I have read the GitOps Manager Contributor License Agreement and I hereby sign it.
+   > I have read the GitOps Manager Contributor License Agreement at https://github.com/gitopsmanager/cla/blob/main/CLA.md and I hereby sign it.
 
 3. The check on your pull request turns green. If it doesn't within a minute,
    comment `recheck`.
 
-If the bot never commented on your pull request at all, comment `recheck`
-too, or just wait: within the hour it notices and asks.
+You don't have to wait for the bot: you can post the sentence as soon as you
+open the pull request. If you don't, the bot asks within the hour.
 
 You sign once for each repository you contribute to. Your later pull requests
-to that repository pass without asking.
+to that repository pass without asking. The check looks at a new pull request,
+or at new commits, once an hour: comment `recheck` to have it look at once.
 
 **Everyone with a commit in the pull request signs**, each from their own
 account. If the bot says an author "seems not to be a GitHub user", the email
@@ -44,22 +45,27 @@ open an issue in this repository.
 
 ## What is recorded
 
-Your GitHub account name and id, the pull request, and the time of your
-signing comment. It is kept in the repository you contributed to, in
+Your GitHub account name and id, the pull request, the time of your signing
+comment, and which text of the agreement you signed: the commit of
+[CLA.md](CLA.md) that was current when you posted it. The bot's comment on
+your pull request links to that exact text. It is kept in the repository you contributed to, in
 `signatures/version1/cla.json` on its `cla-signatures` branch, which is
 public like the pull request itself. The pull request's conversation is
-locked when it closes, so the signing comment stays as it was.
+locked within the hour of its closing, so the signing comment stays as it was.
 
 ## If the agreement changes
 
-A new version applies to what you contribute after you sign it. What you
+The sentence stays the same; each signature records the exact text it was
+made against. A new version applies to what you contribute after you sign it. What you
 contributed under an earlier version stays under that version, and the
 earlier signature file is kept as its record. You'd be asked to sign the new
 version on your next pull request.
 
 ## For maintainers: adding the check to a repository
 
-1. Add `.github/workflows/cla.yml` to the repository's default branch:
+1. Add two files to the repository's default branch.
+
+   `.github/workflows/cla.yml`, started by a comment on a pull request:
 
    ```yaml
    name: cla
@@ -67,17 +73,12 @@ version on your next pull request.
    on:
      issue_comment:
        types: [created]
-     pull_request_target:
-       types: [opened, reopened, synchronize, edited, closed]
-     schedule:
-       - cron: "17 * * * *"
-     workflow_dispatch:
 
    permissions: {}
 
    jobs:
      cla:
-       if: ${{ github.repository_owner == 'gitopsmanager' && (github.event_name != 'issue_comment' || github.event.issue.pull_request) }}
+       if: ${{ github.repository_owner == 'gitopsmanager' && github.event.issue.pull_request }}
        permissions:
          contents: write
          pull-requests: write
@@ -86,6 +87,33 @@ version on your next pull request.
        with:
          allowlist: ${{ vars.CLA_ALLOWLIST }}
    ```
+
+   `.github/workflows/cla-sweep.yml`, the hourly sweep:
+
+   ```yaml
+   name: cla sweep
+
+   on:
+     schedule:
+       - cron: "17 * * * *"
+     workflow_dispatch:
+
+   permissions: {}
+
+   jobs:
+     sweep:
+       if: ${{ github.repository_owner == 'gitopsmanager' }}
+       permissions:
+         contents: write
+         pull-requests: write
+         statuses: write
+       uses: gitopsmanager/cla/.github/workflows/cla.yml@main
+       with:
+         allowlist: ${{ vars.CLA_ALLOWLIST }}
+   ```
+
+   They are two files so that GitHub disabling the schedule in a quiet
+   repository (below) can never stop signing by comment.
 
 2. The organisation variable `CLA_ALLOWLIST` holds the accounts that never
    need to sign (the organisation's own), comma-separated. It must be visible
@@ -98,13 +126,36 @@ version on your next pull request.
 
 Only pull requests to the default branch are checked.
 
-The hourly schedule is the sweep: it checks any open pull request that has no
-`cla` status yet, which repairs one whose own run never started (GitHub was
-unavailable as it was opened). "Run workflow" on the `cla` workflow does the
-same at once. GitHub switches a schedule off after 60 days without activity
-in a repository; the pull request and comment triggers are not affected.
+### When the check runs
 
-Never add a step to either workflow that checks out the pull request's code.
+It does not run when a pull request is opened or pushed to: GitHub blocks
+`pull_request_target` in public repositories, and we ask for no exception.
+
+- **A comment** on a pull request that is the signing sentence or `recheck`
+  checks that pull request at once.
+- **The sweep**, once an hour, checks every open pull request that has no
+  `cla` status yet: a new one nobody has commented on, or one with new
+  commits. It also locks pull requests closed in the last 7 days that were
+  merged or hold a signature.
+- **"Run workflow"** on the `cla sweep` workflow (Actions tab), or
+  `gh workflow run cla-sweep.yml --repo gitopsmanager/<repo>`, runs the sweep
+  now.
+
+Until one of these reaches a pull request it has no `cla` status, so with the
+status required it can't be merged: late is blocked, never let through.
+
+GitHub disables a scheduled workflow in a public repository after 60 days
+without activity in it, and does not switch it back on when a pull request
+arrives. Only `cla sweep` has a schedule, so signing by comment keeps
+working. To switch the sweep back on: Actions tab, `cla sweep`, **Enable
+workflow**, or `gh workflow enable cla-sweep.yml --repo gitopsmanager/<repo>`.
+To see every repository's sweep at once, run the **sweeps** workflow in this
+repository (Actions tab, **Run workflow**): its summary lists each public
+repository's sweep as active, disabled or not there, and it fails when any
+is disabled, with the command to switch it back on. It is started by hand
+only, so it can't be disabled the same way. Once a month is enough.
+
+Never add a step to any of these workflows that checks out the pull request's code.
 The check runs with a token that can write to the repository, which is safe
 only because it reads nothing but the authors' names and the comments.
 

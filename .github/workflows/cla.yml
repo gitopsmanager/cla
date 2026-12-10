@@ -6,27 +6,35 @@
 # The check itself is cla.py in this repo; its header says exactly what it
 # does and what counts as a signature. test_cla.py tests it.
 #
-# On a pull request to the default branch it looks at who wrote the commits.
+# For a pull request to the default branch it looks at who wrote the commits.
 # Anyone who has not signed gets one comment with the agreement (CLA.md) and
 # the sentence to post, and the commit status "cla" on the pull request is
 # set to failure. Posting the sentence as a comment signs: the signature
-# (GitHub account, pull request, time) is recorded in the CALLING repo, on its
-# own branch, and the status turns to success. When the pull request closes,
-# its conversation is locked, so a signing comment can't be edited or removed.
+# (GitHub account, pull request, time, and the commit of CLA.md that was
+# current at that time) is recorded in the CALLING repo, on its own branch,
+# and the status turns to success.
 #
-# Once an hour the caller also starts a sweep: any open pull request with no
-# "cla" status yet is checked. That repairs one whose own run never started,
-# which happens when GitHub has a bad moment as the pull request is opened.
+# It does not run on the pull request event: GitHub blocks pull_request_target
+# in public repos, and we ask for no exception. It runs on two things:
+#   - a comment on a pull request (the signing sentence, or "recheck"), which
+#     checks that pull request at once;
+#   - the sweep, which the caller starts once an hour (and "Run workflow"
+#     starts by hand): it checks every open pull request that has no "cla"
+#     status yet (a new one nobody has commented on, or one with new commits),
+#     and locks the conversation of pull requests closed in the last 7 days
+#     that were merged or hold a signature, so a signing comment can't be
+#     edited or removed.
 #
 # The merge rule requires the status "cla", not this job: the job only fails
 # when the check could not run, which leaves the status unset and the merge
-# blocked.
+# blocked. A pull request the sweep has not reached yet has no status either,
+# so it is blocked too, never let through.
 #
-# Nothing here checks out or runs the contributor's code: it runs on
-# pull_request_target, from the base repo's copy of the workflow, with a token
-# that can write, and reads only who the authors are and what was commented.
-# The one checkout is of THIS repo, for cla.py. Keep it that way: never add a
-# checkout of the pull request here.
+# Nothing here checks out or runs the contributor's code: every run starts
+# from the default branch's copy of the workflow, with a token that can
+# write, and reads only who the authors are and what was commented. The one
+# checkout is of THIS repo, for cla.py. Keep it that way: never add a checkout
+# of the pull request here.
 #
 # Signatures: <branch>:<signatures_path> in the calling repo. The branch has
 # only that file and no history in common with main; cla.py makes it the
@@ -65,31 +73,33 @@ on:
         type: string
         default: https://github.com/gitopsmanager/cla/blob/main/CLA.md
       sign_comment:
-        description: The sentence that signs, as CLA.md gives it.
+        description: >
+          The sentence that signs, as CLA.md gives it. It must contain the
+          words "hereby sign": a comment with those words is what starts a run.
         required: false
         type: string
-        default: I have read the GitOps Manager Contributor License Agreement and I hereby sign it.
+        default: I have read the GitOps Manager Contributor License Agreement at https://github.com/gitopsmanager/cla/blob/main/CLA.md and I hereby sign it.
 
 permissions: {}
 
 jobs:
   check:
-    # A pull request event, the sweep (on a schedule or by hand), or a new
-    # comment on a pull request that is the signing sentence or "recheck".
-    # Any other comment starts nothing.
+    # The sweep (on a schedule or by hand), or a new comment on a pull request
+    # that has the words "hereby sign" (so a signing sentence broken over two
+    # lines still starts it) or begins with "recheck" (any case). Any other
+    # comment starts nothing.
     # (cla.py decides what signs; this only decides whether to start.)
     if: >-
-      github.event_name == 'pull_request_target' ||
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-       (github.event.comment.body == 'recheck' || contains(github.event.comment.body, inputs.sign_comment)))
+       (startsWith(github.event.comment.body, 'recheck') || contains(github.event.comment.body, 'hereby sign')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # One run at a time for a pull request, and one sweep at a time for the
     # repo. A run that waited still sees everything: each run reads the
     # authors and comments afresh.
     concurrency:
-      group: cla-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || 'sweep' }}
+      group: cla-${{ github.repository }}-${{ github.event.issue.number || 'sweep' }}
       cancel-in-progress: false
     permissions:
       contents: write       # record the signature on the signatures branch

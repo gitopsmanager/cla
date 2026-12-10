@@ -15,7 +15,7 @@ The numbered terms below are the agreement; this paragraph is only a summary.
 You accept this agreement by posting this sentence as a comment on your pull
 request, from the GitHub account that made the contribution:
 
-> I have read the GitOps Manager Contributor License Agreement and I hereby sign it.
+> I have read the GitOps Manager Contributor License Agreement at https://github.com/gitopsmanager/cla/blob/main/CLA.md and I hereby sign it.
 
 ## 1. Definitions
 

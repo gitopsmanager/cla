@@ -5,7 +5,11 @@
 The Contributor License Agreement check, run by .github/workflows/cla.yml in
 the repository that received a pull request.
 
-On a pull request to the default branch:
+It never runs on the pull request event itself: GitHub blocks
+pull_request_target in public repositories. It runs on a comment on a pull
+request, and on a schedule (or by hand).
+
+Checking a pull request to the default branch:
   - lists who wrote its commits, as GitHub resolves them to accounts (never a
     name typed into a commit); bots and the allowlist are left out;
   - records the signature of anyone on that list who has posted the signing
@@ -14,31 +18,36 @@ On a pull request to the default branch:
   - sets the commit status "cla" on the pull request's head: success when
     everyone has signed, failure otherwise. That status is what the merge
     rule requires.
-When the pull request closes, its conversation is locked if it was merged or
-holds a signing comment, so a signature can't be edited or removed.
 
-On a schedule (or run by hand) it sweeps: every open pull request to the
-default branch whose head has no "cla" status yet is checked as above. That
-repairs a pull request whose own run never started, which happens when GitHub
-has a bad moment as it is opened.
+A comment (the signing sentence, or "recheck") checks that pull request at
+once. The sweep, on the schedule or by hand, checks every open pull request
+to the default branch whose head has no "cla" status yet: a new pull request
+nobody has commented on, or one with new commits. It also locks the
+conversation of each pull request closed in the last LOCK_DAYS days that was
+merged or holds a signing comment, so a signature can't be edited or removed.
 
 What counts as a signature: a comment on the pull request, from a person's
-own account, whose text is exactly the sentence (spaces around it ignored),
-and which has never been edited. It signs for the account that posted it and
-for nobody else.
+own account, whose text is the sentence and nothing else (how it is spaced or
+broken over lines doesn't matter), and which has never been edited. It signs
+for the account that posted it and for nobody else.
+
+The sentence carries no version. Each signature records which text was
+signed: the commit of the agreement's file that was current when the comment
+was posted ("cla_commit"), which names that text exactly and for good.
 
 Signatures are a JSON file on a branch of the same repository that holds
 nothing else (made here when missing):
     {"signedContributors": [{"name", "id", "comment_id", "created_at",
-                             "repoId", "pullRequestNo"}, ...]}
+                             "repoId", "pullRequestNo", "cla_commit"}, ...]}
 
 Reads nothing of the pull request but its authors and comments, and never
 checks out or runs its code. Standard library only.
 
 Settings, from the environment (the workflow sets them):
     GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_EVENT_PATH
-    CLA_DOCUMENT   URL of the agreement
-    CLA_SENTENCE   the sentence that signs
+    CLA_DOCUMENT   URL of the agreement: a file on a branch on GitHub
+    CLA_SENTENCE   the sentence that signs; it must contain "hereby sign",
+                   the words the workflow starts a run on
     CLA_BRANCH     branch for the signature file
     CLA_PATH       the signature file
     CLA_ALLOWLIST  accounts that never sign, comma-separated (optional)
@@ -49,13 +58,17 @@ it could not run, which leaves the status unset and the merge blocked.
 import base64
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 MARKER = "<!-- gitopsmanager-cla -->"
 CONTEXT = "cla"
+TRIGGER = "hereby sign"     # the workflow starts a run on a comment with these words
+LOCK_DAYS = 7   # how far back the sweep looks for closed pull requests to lock
 BOT = "github-actions[bot]"
 EMPTY = {"signedContributors": []}
 
@@ -98,17 +111,28 @@ def pages(gh, path):
         page += 1
 
 
+def _words(text):
+    """The text with every run of spaces and line breaks as one space."""
+    return " ".join((text or "").split())
+
+
 class Config:
     def __init__(self, env, payload):
         self.repo = env["GITHUB_REPOSITORY"]
         self.repo_id = (payload.get("repository") or {}).get("id")
         self.document = env["CLA_DOCUMENT"]
-        self.sentence = env["CLA_SENTENCE"].strip()
+        self.sentence = _words(env["CLA_SENTENCE"])
         self.branch = env.get("CLA_BRANCH") or "cla-signatures"
         self.path = env.get("CLA_PATH") or "signatures/version1/cla.json"
         self.allow = {a.strip().lower() for a in (env.get("CLA_ALLOWLIST") or "").split(",") if a.strip()}
         if not self.sentence or not self.document:
             raise ValueError("CLA_SENTENCE and CLA_DOCUMENT must be set")
+        if TRIGGER not in self.sentence:
+            raise ValueError(f'CLA_SENTENCE must contain "{TRIGGER}": the workflow starts on those words')
+        m = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/blob/([^/]+)/(.+)", self.document)
+        if not m:
+            raise ValueError("CLA_DOCUMENT must be https://github.com/<owner>/<repo>/blob/<branch>/<file>")
+        self.doc_repo, self.doc_ref, self.doc_path = m.groups()
 
 
 # ---------------------------------------------------------------- signatures
@@ -162,13 +186,14 @@ def load(gh, cfg):
 
 
 def signing_comments(cfg, comments):
-    """The comments that sign: a person's, the sentence exactly, never edited."""
+    """The comments that sign: a person's, the sentence and nothing else
+    (however it is spaced), never edited."""
     out = []
     for c in comments:
         user = c.get("user") or {}
         if user.get("type") != "User" or not user.get("id"):
             continue
-        if (c.get("body") or "").strip() != cfg.sentence:
+        if _words(c.get("body")) != cfg.sentence:
             continue
         if not c.get("created_at") or c.get("created_at") != c.get("updated_at"):
             continue
@@ -176,20 +201,32 @@ def signing_comments(cfg, comments):
     return out
 
 
+def text_commit(gh, cfg, when):
+    """The commit of the agreement's file that was current at `when`: the
+    exact text a comment posted then signed."""
+    query = urllib.parse.urlencode({"path": cfg.doc_path, "sha": cfg.doc_ref, "until": when, "per_page": 1})
+    got = gh.request("GET", f"/repos/{cfg.doc_repo}/commits?{query}")
+    if not got:
+        raise ValueError(f"{cfg.document} did not exist at {when}")
+    return got[0]["sha"]
+
+
 def record(gh, cfg, number, need, comments):
     """Record the signatures of those in `need` (id -> login) who signed in
-    this pull request's comments. Returns the ids that have signed. Another
-    run writing the file at the same moment is retried from a fresh read."""
+    this pull request's comments. Returns everyone who has signed, id -> their
+    entry in the file. Another run writing the file at the same moment is
+    retried from a fresh read."""
     signers = signing_comments(cfg, comments)
     for attempt in (1, 2, 3):
         data, sha = load(gh, cfg)
-        signed = {e.get("id") for e in data["signedContributors"]}
+        signed = {e.get("id"): e for e in data["signedContributors"]}
         new = []
         for c in signers:
             uid = c["user"]["id"]
             if uid in need and uid not in signed and uid not in {n["id"] for n in new}:
                 new.append({"name": c["user"]["login"], "id": uid, "comment_id": c["id"],
-                            "created_at": c["created_at"], "repoId": cfg.repo_id, "pullRequestNo": number})
+                            "created_at": c["created_at"], "repoId": cfg.repo_id, "pullRequestNo": number,
+                            "cla_commit": text_commit(gh, cfg, c["created_at"])})
         if not new:
             return signed
         data["signedContributors"].extend(new)
@@ -203,8 +240,9 @@ def record(gh, cfg, number, need, comments):
                 continue
             raise
         for n in new:
-            print(f"Recorded the signature of @{n['name']} (comment {n['comment_id']})")
-        return signed | {n["id"] for n in new}
+            print(f"Recorded the signature of @{n['name']} (comment {n['comment_id']}, "
+                  f"agreement at {n['cla_commit'][:7]})")
+        return {**signed, **{n["id"]: n for n in new}}
 
 
 # ------------------------------------------------------------------- authors
@@ -235,10 +273,21 @@ def _plain(name):
     return "`" + "".join(ch for ch in name if ch.isprintable() and ch not in "`@<>[]()|")[:60].strip() + "`"
 
 
-def comment_body(cfg, missing, unknown):
+def _signed_line(cfg, done):
+    """Who has signed, each with a link to the exact text they signed."""
+    parts = []
+    for e in sorted(done, key=lambda e: str(e.get("name", "")).lower()):
+        sha = e.get("cla_commit")
+        text = f" (the text as of [`{sha[:7]}`](https://github.com/{cfg.doc_repo}/blob/{sha}/{cfg.doc_path}))" if sha else ""
+        parts.append(f"@{e.get('name')}{text}")
+    return "Signed: " + ", ".join(parts)
+
+
+def comment_body(cfg, missing, unknown, done=()):
     if not missing and not unknown:
         return (f"{MARKER}\nEveryone who contributed to this pull request has signed the "
-                f"[GitOps Manager Contributor License Agreement]({cfg.document}). Thank you.")
+                f"[GitOps Manager Contributor License Agreement]({cfg.document}). Thank you."
+                + (f"\n\n{_signed_line(cfg, done)}" if done else ""))
     lines = [
         MARKER,
         "Thank you for your contribution. Before it can be merged, everyone with a commit in this pull request "
@@ -248,8 +297,8 @@ def comment_body(cfg, missing, unknown):
     ]
     if missing:
         lines += [
-            "To sign, post this sentence as a new comment on this pull request, exactly as written, "
-            "from your own account:",
+            "To sign, post this sentence as a new comment on this pull request, exactly as written "
+            "and with nothing added, from your own account:",
             "",
             "```",
             cfg.sentence,
@@ -258,6 +307,8 @@ def comment_body(cfg, missing, unknown):
             "Still to sign: " + ", ".join("@" + login for login in sorted(missing.values(), key=str.lower)),
             "",
         ]
+    if done:
+        lines += [_signed_line(cfg, done), ""]
     if unknown:
         lines += [
             "These commits are not linked to a GitHub account, so their author can't sign: "
@@ -266,17 +317,18 @@ def comment_body(cfg, missing, unknown):
             "then comment `recheck`.",
             "",
         ]
-    lines.append("You sign once for this repository. If this doesn't update after you sign, comment `recheck`.")
+    lines.append("You sign once for this repository. If this doesn't update within a minute of signing, "
+                 "comment `recheck`.")
     return "\n".join(lines)
 
 
-def post_comment(gh, cfg, number, comments, missing, unknown):
+def post_comment(gh, cfg, number, comments, missing, unknown, done=()):
     """One comment, kept up to date. Nothing is posted on a pull request
     whose authors had all signed before it was opened."""
     ok = not missing and not unknown
     mine = next((c for c in comments
                  if (c.get("user") or {}).get("login") == BOT and MARKER in (c.get("body") or "")), None)
-    body = comment_body(cfg, missing, unknown)
+    body = comment_body(cfg, missing, unknown, done)
     if mine is None:
         if not ok:
             gh.request("POST", f"/repos/{cfg.repo}/issues/{number}/comments", {"body": body})
@@ -308,9 +360,10 @@ def check(gh, cfg, number):
         return None
     need, unknown = authors(gh, cfg, number)
     comments = pages(gh, f"/repos/{cfg.repo}/issues/{number}/comments")
-    signed = record(gh, cfg, number, need, comments) if need else set()
+    signed = record(gh, cfg, number, need, comments) if need else {}
     missing = {uid: login for uid, login in need.items() if uid not in signed}
-    post_comment(gh, cfg, number, comments, missing, unknown)
+    done = [signed[uid] for uid in need if uid in signed]
+    post_comment(gh, cfg, number, comments, missing, unknown, done)
     state = set_status(gh, cfg, pr["head"]["sha"], missing, unknown)
     # Names from commits are the contributor's text: never printed raw, where
     # a line could be read as a workflow command.
@@ -319,22 +372,52 @@ def check(gh, cfg, number):
     return state
 
 
-def closed(gh, cfg, pr):
+def _time(text):
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def recently_closed(gh, cfg, now):
+    """The unlocked pull requests closed in the last LOCK_DAYS days. Read
+    newest change first, and no further back than that."""
+    cutoff = now - timedelta(days=LOCK_DAYS)
+    out, page = [], 1
+    while True:
+        got = gh.request("GET", f"/repos/{cfg.repo}/pulls?state=closed&sort=updated&direction=desc"
+                                f"&per_page=100&page={page}")
+        for pr in got:
+            closed_at = pr.get("closed_at")
+            if not closed_at:
+                continue
+            if _time(pr.get("updated_at") or closed_at) < cutoff:
+                return out
+            if _time(closed_at) >= cutoff and not pr.get("locked"):
+                out.append(pr)
+        if len(got) < 100:
+            return out
+        page += 1
+
+
+def lock_closed(gh, cfg, pr):
+    """Lock a closed pull request's conversation if it was merged or holds a
+    signing comment. True when it was locked."""
     number = pr["number"]
-    comments = pages(gh, f"/repos/{cfg.repo}/issues/{number}/comments")
-    if not pr.get("merged") and not signing_comments(cfg, comments):
-        print(f"#{number} closed unmerged with no signature in it: left unlocked")
-        return
+    if not pr.get("merged_at"):
+        comments = pages(gh, f"/repos/{cfg.repo}/issues/{number}/comments")
+        if not signing_comments(cfg, comments):
+            return False    # closed unmerged with no signature in it: left open for talk
     gh.request("PUT", f"/repos/{cfg.repo}/issues/{number}/lock", {"lock_reason": "resolved"})
     print(f"#{number}: conversation locked")
+    return True
 
 
-def sweep(gh, cfg):
+def sweep(gh, cfg, now=None):
     """Check every open pull request to the default branch that has no "cla"
-    status on its head. One that can't be checked doesn't stop the rest."""
+    status on its head, then lock the recently closed ones that need it. One
+    that fails doesn't stop the rest."""
+    now = now or datetime.now(timezone.utc)
     if cfg.repo_id is None:  # a scheduled run's payload may not carry the repository
         cfg.repo_id = gh.request("GET", f"/repos/{cfg.repo}")["id"]
-    checked, failed = [], []
+    checked, locked, failed = [], [], []
     for pr in pages(gh, f"/repos/{cfg.repo}/pulls?state=open"):
         number = pr["number"]
         if pr["base"]["ref"] != pr["base"]["repo"]["default_branch"]:
@@ -348,9 +431,17 @@ def sweep(gh, cfg):
         except Exception as e:
             failed.append(number)
             print(f"::warning::#{number} could not be checked: {e}")
-    print(f"Sweep: checked {checked or 'nothing'}; every other open pull request already has a status")
+    for pr in recently_closed(gh, cfg, now):
+        try:
+            if lock_closed(gh, cfg, pr):
+                locked.append(pr["number"])
+        except Exception as e:
+            failed.append(pr["number"])
+            print(f"::warning::#{pr['number']} could not be locked: {e}")
+    print(f"Sweep: checked {checked or 'nothing'} (every other open pull request already has a status); "
+          f"locked {locked or 'nothing'}")
     if failed:
-        raise RuntimeError(f"could not check {failed}")
+        raise RuntimeError(f"could not finish {failed}")
     return checked
 
 
@@ -359,11 +450,6 @@ def run(gh, env, payload):
     event = env.get("GITHUB_EVENT_NAME", "")
     if event in ("schedule", "workflow_dispatch"):
         return sweep(gh, cfg)
-    if event == "pull_request_target":
-        pr = payload["pull_request"]
-        if payload.get("action") == "closed":
-            return closed(gh, cfg, pr)
-        return check(gh, cfg, pr["number"])
     if event == "issue_comment":
         issue = payload.get("issue") or {}
         if "pull_request" not in issue:

@@ -1,0 +1,33 @@
+# Copyright (c) 2026 GitOps Manager, S.L.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Is the hourly CLA sweep still switched on in every public repo? GitHub
+# disables a scheduled workflow in a public repo after 60 days without
+# activity there. "Run workflow" lists each repo's cla-sweep.yml as active,
+# disabled or not there (the run's summary has the table), and fails when any
+# is disabled, with the command that switches it back on.
+#
+# Started by hand only: a schedule here could be disabled the same way. It
+# only reads, and what it reads is public.
+name: sweeps
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: List the sweeps
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 sweeps.py
