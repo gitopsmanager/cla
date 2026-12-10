@@ -102,9 +102,9 @@ only because it reads nothing but the authors' names and the comments.
 organisation gets, and a script that applies them:
 
 ```bash
-repo-rules/apply.sh gitopsmanager/<repo>                 # the standard rules
-repo-rules/apply.sh gitopsmanager/<repo> --require-cla   # and require the cla status
-repo-rules/apply.sh gitopsmanager/<repo> --dry-run       # show what would change
+bash repo-rules/apply.sh gitopsmanager/<repo>                 # the standard rules
+bash repo-rules/apply.sh gitopsmanager/<repo> --require-cla   # and require the cla status
+bash repo-rules/apply.sh gitopsmanager/<repo> --dry-run       # show what would change
 ```
 
 `apply.sh`'s header lists every option.
