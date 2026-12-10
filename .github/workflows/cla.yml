@@ -14,6 +14,10 @@
 # own branch, and the status turns to success. When the pull request closes,
 # its conversation is locked, so a signing comment can't be edited or removed.
 #
+# Once an hour the caller also starts a sweep: any open pull request with no
+# "cla" status yet is checked. That repairs one whose own run never started,
+# which happens when GitHub has a bad moment as the pull request is opened.
+#
 # The merge rule requires the status "cla", not this job: the job only fails
 # when the check could not run, which leaves the status unset and the merge
 # blocked.
@@ -70,19 +74,22 @@ permissions: {}
 
 jobs:
   check:
-    # A pull request event, or a new comment on a pull request that is the
-    # signing sentence or "recheck". Any other comment starts nothing.
+    # A pull request event, the sweep (on a schedule or by hand), or a new
+    # comment on a pull request that is the signing sentence or "recheck".
+    # Any other comment starts nothing.
     # (cla.py decides what signs; this only decides whether to start.)
     if: >-
       github.event_name == 'pull_request_target' ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
        (github.event.comment.body == 'recheck' || contains(github.event.comment.body, inputs.sign_comment)))
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # One run at a time for a pull request. A run that waited still sees
-    # everything: each run reads the authors and comments afresh.
+    # One run at a time for a pull request, and one sweep at a time for the
+    # repo. A run that waited still sees everything: each run reads the
+    # authors and comments afresh.
     concurrency:
-      group: cla-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: cla-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || 'sweep' }}
       cancel-in-progress: false
     permissions:
       contents: write       # record the signature on the signatures branch

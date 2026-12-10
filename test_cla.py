@@ -62,6 +62,12 @@ class FakeGitHub:
         self.calls.append((method, path))
         path, _, query = path.partition("?")
         r = f"/repos/{REPO}"
+        if (method, path) == ("GET", r):
+            return {"id": 99}
+        if (method, path) == ("GET", f"{r}/pulls"):
+            return ([self.pr] if self.pr["state"] == "open" else []) if "page=1" in query else []
+        if (method, path) == ("GET", f"{r}/commits/abc123/statuses"):
+            return ([{"context": c, "state": st} for _, st, c, _ in self.statuses]) if "page=1" in query else []
         if (method, path) == ("GET", f"{r}/pulls/7"):
             return self.pr
         if (method, path) == ("GET", f"{r}/pulls/7/commits"):
@@ -134,6 +140,10 @@ class ClaTest(unittest.TestCase):
         issue = {"number": 7, **({"pull_request": {"url": "https://api.github.com/x"}} if is_pr else {})}
         return cla.run(self.gh, {**ENV, "GITHUB_EVENT_NAME": "issue_comment"},
                        {"action": "created", "issue": issue, "repository": {"id": 99}})
+
+    def sweep_event(self, event="schedule"):
+        # A scheduled run's payload: no pull request, and here no repository either.
+        return cla.run(self.gh, {**ENV, "GITHUB_EVENT_NAME": event}, {"schedule": "17 * * * *"})
 
     def bot_comments(self):
         return [c for c in self.gh.comments if c["user"]["login"] == cla.BOT]
@@ -299,6 +309,43 @@ class ClaTest(unittest.TestCase):
     def test_comment_on_an_issue_does_nothing(self):
         self.assertIsNone(self.comment_event(is_pr=False))
         self.assertEqual(self.gh.calls, [])
+
+    # --- the sweep
+
+    def test_sweep_checks_a_pull_request_that_has_no_status(self):
+        self.gh.commits = [commit(ALICE)]           # its own run never started
+        self.assertEqual(self.sweep_event(), [7])
+        self.assertEqual(self.last_status()[1:3], ("failure", "cla"))
+        self.assertEqual(len(self.bot_comments()), 1)
+
+    def test_sweep_records_a_signature_it_finds(self):
+        self.gh.commits = [commit(ALICE)]
+        self.gh.comment(ALICE, SENTENCE)
+        self.assertEqual(self.sweep_event("workflow_dispatch"), [7])
+        self.assertEqual(self.last_status()[1], "success")
+        self.assertEqual(self.gh.signatures()[0]["repoId"], 99)    # asked for, not in the payload
+
+    def test_sweep_leaves_a_pull_request_that_has_a_status(self):
+        self.gh.commits = [commit(ALICE)]
+        self.pr_event()
+        before = (list(self.gh.statuses), len(self.gh.comments))
+        self.assertEqual(self.sweep_event(), [])
+        self.assertEqual((self.gh.statuses, len(self.gh.comments)), before)
+
+    def test_sweep_skips_other_base_branches_and_closed_pull_requests(self):
+        self.gh.commits = [commit(ALICE)]
+        self.gh.pr["base"]["ref"] = "experiment"
+        self.assertEqual(self.sweep_event(), [])
+        self.gh.pr["base"]["ref"] = "main"
+        self.gh.pr["state"] = "closed"
+        self.assertEqual(self.sweep_event(), [])
+        self.assertEqual(self.gh.statuses, [])
+
+    def test_sweep_reports_a_pull_request_it_could_not_check(self):
+        self.gh.commits = [commit(ALICE)]
+        self.gh.branches["cla-signatures"] = {"signatures/version1/cla.json": ("[]", "sha0")}
+        with self.assertRaises(RuntimeError):
+            self.sweep_event()
 
     # --- closing
 

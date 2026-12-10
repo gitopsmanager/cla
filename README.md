@@ -26,6 +26,9 @@ you to sign the agreement. It takes a minute.
 3. The check on your pull request turns green. If it doesn't within a minute,
    comment `recheck`.
 
+If the bot never commented on your pull request at all, comment `recheck`
+too, or just wait: within the hour it notices and asks.
+
 You sign once for each repository you contribute to. Your later pull requests
 to that repository pass without asking.
 
@@ -66,12 +69,15 @@ version on your next pull request.
        types: [created]
      pull_request_target:
        types: [opened, reopened, synchronize, edited, closed]
+     schedule:
+       - cron: "17 * * * *"
+     workflow_dispatch:
 
    permissions: {}
 
    jobs:
      cla:
-       if: ${{ github.event_name == 'pull_request_target' || github.event.issue.pull_request }}
+       if: ${{ github.repository_owner == 'gitopsmanager' && (github.event_name != 'issue_comment' || github.event.issue.pull_request) }}
        permissions:
          contents: write
          pull-requests: write
@@ -91,6 +97,12 @@ version on your next pull request.
    default branch only. The check makes the branch the first time it needs it.
 
 Only pull requests to the default branch are checked.
+
+The hourly schedule is the sweep: it checks any open pull request that has no
+`cla` status yet, which repairs one whose own run never started (GitHub was
+unavailable as it was opened). "Run workflow" on the `cla` workflow does the
+same at once. GitHub switches a schedule off after 60 days without activity
+in a repository; the pull request and comment triggers are not affected.
 
 Never add a step to either workflow that checks out the pull request's code.
 The check runs with a token that can write to the repository, which is safe

@@ -17,6 +17,11 @@ On a pull request to the default branch:
 When the pull request closes, its conversation is locked if it was merged or
 holds a signing comment, so a signature can't be edited or removed.
 
+On a schedule (or run by hand) it sweeps: every open pull request to the
+default branch whose head has no "cla" status yet is checked as above. That
+repairs a pull request whose own run never started, which happens when GitHub
+has a bad moment as it is opened.
+
 What counts as a signature: a comment on the pull request, from a person's
 own account, whose text is exactly the sentence (spaces around it ignored),
 and which has never been edited. It signs for the account that posted it and
@@ -324,9 +329,36 @@ def closed(gh, cfg, pr):
     print(f"#{number}: conversation locked")
 
 
+def sweep(gh, cfg):
+    """Check every open pull request to the default branch that has no "cla"
+    status on its head. One that can't be checked doesn't stop the rest."""
+    if cfg.repo_id is None:  # a scheduled run's payload may not carry the repository
+        cfg.repo_id = gh.request("GET", f"/repos/{cfg.repo}")["id"]
+    checked, failed = [], []
+    for pr in pages(gh, f"/repos/{cfg.repo}/pulls?state=open"):
+        number = pr["number"]
+        if pr["base"]["ref"] != pr["base"]["repo"]["default_branch"]:
+            continue
+        statuses = pages(gh, f"/repos/{cfg.repo}/commits/{pr['head']['sha']}/statuses")
+        if any(s.get("context") == CONTEXT for s in statuses):
+            continue
+        try:
+            check(gh, cfg, number)
+            checked.append(number)
+        except Exception as e:
+            failed.append(number)
+            print(f"::warning::#{number} could not be checked: {e}")
+    print(f"Sweep: checked {checked or 'nothing'}; every other open pull request already has a status")
+    if failed:
+        raise RuntimeError(f"could not check {failed}")
+    return checked
+
+
 def run(gh, env, payload):
     cfg = Config(env, payload)
     event = env.get("GITHUB_EVENT_NAME", "")
+    if event in ("schedule", "workflow_dispatch"):
+        return sweep(gh, cfg)
     if event == "pull_request_target":
         pr = payload["pull_request"]
         if payload.get("action") == "closed":
