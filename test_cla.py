@@ -167,7 +167,7 @@ class ClaTest(unittest.TestCase):
     def test_unsigned_author_fails_and_is_asked(self):
         self.gh.commits = [commit(ALICE)]
         self.assertEqual(self.recheck(), "failure")
-        self.assertEqual(self.last_status()[:3], ("abc123", "failure", "cla"))
+        self.assertEqual(self.last_status()[:3], ("abc123", "failure", "cla - comment recheck to trigger"))
         self.assertIn("alice", self.last_status()[3])
         (c,) = self.bot_comments()
         self.assertIn(SENTENCE, c["body"])
@@ -367,7 +367,7 @@ class ClaTest(unittest.TestCase):
     def test_sweep_checks_a_pull_request_that_has_no_status(self):
         self.gh.commits = [commit(ALICE)]           # opened, and nobody has commented
         self.assertEqual(self.sweep_event(), [7])
-        self.assertEqual(self.last_status()[1:3], ("failure", "cla"))
+        self.assertEqual(self.last_status()[1:3], ("failure", cla.CONTEXT))
         self.assertEqual(len(self.bot_comments()), 1)
 
     def test_sweep_records_a_signature_it_finds(self):

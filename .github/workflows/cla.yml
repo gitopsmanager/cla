@@ -8,8 +8,8 @@
 #
 # For a pull request to the default branch it looks at who wrote the commits.
 # Anyone who has not signed gets one comment with the agreement (CLA.md) and
-# the sentence to post, and the commit status "cla" on the pull request is
-# set to failure. Posting the sentence as a comment signs: the signature
+# the sentence to post, and the commit status "cla - comment recheck to trigger"
+# (below: the "cla" status) on the pull request is set to failure. Posting the sentence as a comment signs: the signature
 # (GitHub account, pull request, time, and the commit of CLA.md that was
 # current at that time) is recorded in the CALLING repo, on its own branch,
 # and the status turns to success.

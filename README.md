@@ -119,8 +119,10 @@ version on your next pull request.
    need to sign (the organisation's own), comma-separated. It must be visible
    to the repository. Bots are always exempt.
 3. In the repository's merge rule for the default branch, require the status
-   check **`cla`**. It can be picked once the check has run on one pull
-   request.
+   check **`cla - comment recheck to trigger`** (`apply.sh --require-cla`
+   does it). The name is long on purpose: it is the only text a pull request
+   shows before the check has run, so it tells the contributor how to start
+   it. It can be picked once the check has run on one pull request.
 4. Leave the `cla-signatures` branch unprotected: the merge rule targets the
    default branch only. The check makes the branch the first time it needs it.
 

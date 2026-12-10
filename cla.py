@@ -15,7 +15,8 @@ Checking a pull request to the default branch:
   - records the signature of anyone on that list who has posted the signing
     sentence as a comment on the pull request;
   - posts, or updates, ONE comment naming who still has to sign;
-  - sets the commit status "cla" on the pull request's head: success when
+  - sets the commit status "cla - comment recheck to trigger" (below: the "cla"
+    status) on the pull request's head: success when
     everyone has signed, failure otherwise. That status is what the merge
     rule requires.
 
@@ -66,9 +67,14 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 MARKER = "<!-- gitopsmanager-cla -->"
-CONTEXT = "cla"
+# The status's name. It is the one text a pull request shows before the check
+# has run ("<name> Expected - Waiting for status to be reported"), so it says
+# how to start the check. repo-rules/apply.sh requires the same name.
+CONTEXT = "cla - comment recheck to trigger"
 TRIGGER = "hereby sign"     # the workflow starts a run on a comment with these words
-LOCK_DAYS = 7   # how far back the sweep looks for closed pull requests to lock
+AFTER_PUSH = ("The `cla` check doesn't start by itself when you push new commits: comment `recheck` "
+              "to start it, or it runs within the hour.")
+LOCK_DAYS = 7  # how far back the sweep looks for closed pull requests to lock
 BOT = "github-actions[bot]"
 EMPTY = {"signedContributors": []}
 
@@ -287,7 +293,8 @@ def comment_body(cfg, missing, unknown, done=()):
     if not missing and not unknown:
         return (f"{MARKER}\nEveryone who contributed to this pull request has signed the "
                 f"[GitOps Manager Contributor License Agreement]({cfg.document}). Thank you."
-                + (f"\n\n{_signed_line(cfg, done)}" if done else ""))
+                + (f"\n\n{_signed_line(cfg, done)}" if done else "")
+                + f"\n\n{AFTER_PUSH}")
     lines = [
         MARKER,
         "Thank you for your contribution. Before it can be merged, everyone with a commit in this pull request "
@@ -319,6 +326,7 @@ def comment_body(cfg, missing, unknown, done=()):
         ]
     lines.append("You sign once for this repository. If this doesn't update within a minute of signing, "
                  "comment `recheck`.")
+    lines += ["", AFTER_PUSH]
     return "\n".join(lines)
 
 

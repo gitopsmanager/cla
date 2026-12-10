@@ -14,7 +14,8 @@
 #               or deletes a v* tag.
 #   and the merge options: squash only, no auto-merge, branch deleted on merge.
 #
-# --require-cla also requires the commit status "cla" on the default branch.
+# --require-cla also requires the commit status "cla - comment recheck to trigger"
+# on the default branch: the name cla.py gives the status (CONTEXT there).
 # Use it only once the repo has .github/workflows/cla.yml AND the check has
 # run on one pull request: GitHub must have seen a status to require it, and
 # without the workflow nothing would ever set it.
@@ -58,7 +59,7 @@ apply() {  # <file>: create the ruleset, or update the one with its name
   if [ "$1" = "$here/main.json" ] && $cla; then
     body="$(jq '.rules += [{"type": "required_status_checks", "parameters": {
       "strict_required_status_checks_policy": false,
-      "required_status_checks": [{"context": "cla"}]}}]' <<<"$body")"
+      "required_status_checks": [{"context": "cla - comment recheck to trigger"}]}}]' <<<"$body")"
   fi
   if [ "$1" = "$here/main.json" ] && $push; then
     body="$(jq '.rules |= map(select(.type != "pull_request"))' <<<"$body")"
