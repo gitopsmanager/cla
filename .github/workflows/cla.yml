@@ -1,0 +1,109 @@
+# Copyright (c) 2026 GitOps Manager, S.L.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Contributor License Agreement check for GitOps Manager's public repos,
+# kept here once and called by a few lines in each repo (README.md has them).
+# The check itself is cla.py in this repo; its header says exactly what it
+# does and what counts as a signature. test_cla.py tests it.
+#
+# On a pull request to the default branch it looks at who wrote the commits.
+# Anyone who has not signed gets one comment with the agreement (CLA.md) and
+# the sentence to post, and the commit status "cla" on the pull request is
+# set to failure. Posting the sentence as a comment signs: the signature
+# (GitHub account, pull request, time) is recorded in the CALLING repo, on its
+# own branch, and the status turns to success. When the pull request closes,
+# its conversation is locked, so a signing comment can't be edited or removed.
+#
+# The merge rule requires the status "cla", not this job: the job only fails
+# when the check could not run, which leaves the status unset and the merge
+# blocked.
+#
+# Nothing here checks out or runs the contributor's code: it runs on
+# pull_request_target, from the base repo's copy of the workflow, with a token
+# that can write, and reads only who the authors are and what was commented.
+# The one checkout is of THIS repo, for cla.py. Keep it that way: never add a
+# checkout of the pull request here.
+#
+# Signatures: <branch>:<signatures_path> in the calling repo. The branch has
+# only that file and no history in common with main; cla.py makes it the
+# first time it is needed. It must stay unprotected (a merge rule belongs on
+# the default branch only), or the signature can't be written.
+#
+# If CLA.md changes: give signatures_path a new version folder (version2).
+# The old file stays as the record of who signed the earlier text; people
+# sign the new text on their next pull request.
+name: cla (shared)
+
+on:
+  workflow_call:
+    inputs:
+      allowlist:
+        description: >
+          GitHub accounts that never need to sign, comma-separated (the
+          organisation's own). Bots are always exempt. Callers pass the
+          CLA_ALLOWLIST variable, so no account name is written in a repo.
+        required: false
+        type: string
+        default: ""
+      branch:
+        description: The branch of the calling repo that holds its signatures.
+        required: false
+        type: string
+        default: cla-signatures
+      signatures_path:
+        description: The signature file on that branch. A new version of CLA.md gets a new version folder.
+        required: false
+        type: string
+        default: signatures/version1/cla.json
+      document:
+        description: The agreement people sign.
+        required: false
+        type: string
+        default: https://github.com/gitopsmanager/cla/blob/main/CLA.md
+      sign_comment:
+        description: The sentence that signs, as CLA.md gives it.
+        required: false
+        type: string
+        default: I have read the GitOps Manager Contributor License Agreement and I hereby sign it.
+
+permissions: {}
+
+jobs:
+  check:
+    # A pull request event, or a new comment on a pull request that is the
+    # signing sentence or "recheck". Any other comment starts nothing.
+    # (cla.py decides what signs; this only decides whether to start.)
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       (github.event.comment.body == 'recheck' || contains(github.event.comment.body, inputs.sign_comment)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One run at a time for a pull request. A run that waited still sees
+    # everything: each run reads the authors and comments afresh.
+    concurrency:
+      group: cla-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: write       # record the signature on the signatures branch
+      pull-requests: write  # comment on, and lock, the pull request
+      statuses: write       # the "cla" status the merge rule requires
+    steps:
+      - name: Fetch the check
+        # This repo's files, never the pull request's.
+        uses: actions/checkout@v7
+        with:
+          repository: gitopsmanager/cla
+          ref: main
+          path: cla
+          persist-credentials: false
+
+      - name: Check signatures
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLA_DOCUMENT: ${{ inputs.document }}
+          CLA_SENTENCE: ${{ inputs.sign_comment }}
+          CLA_BRANCH: ${{ inputs.branch }}
+          CLA_PATH: ${{ inputs.signatures_path }}
+          CLA_ALLOWLIST: ${{ inputs.allowlist }}
+        run: python3 cla/cla.py
